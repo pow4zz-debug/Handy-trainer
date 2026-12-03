@@ -40,6 +40,17 @@ details summary{cursor:pointer;font-weight:600;font-size:15px}
 <div class="row"><button id="stop" style="background:#7a2b2b">STOP</button><button id="test">Test forbindelse</button></div>
 
 <div class="card" style="margin-top:12px">
+  <h2>Setup</h2>
+  <label><span>Live position (0 = bund, 100 = top)</span><b id="v_live">0</b></label>
+  <input type="range" id="live" min="0" max="100" step="1" value="0">
+  <label><span>Stroke-område, min</span><b id="v_smin">0</b></label>
+  <input type="range" id="smin" min="0" max="100" step="1" value="0">
+  <label><span>Stroke-område, maks</span><b id="v_smax">100</b></label>
+  <input type="range" id="smax" min="0" max="100" step="1" value="100">
+  <div class="row"><button id="slideRead" type="button">Læs område</button><button id="slideSet" type="button">Sæt område</button></div>
+</div>
+
+<div class="card">
   <h2>Forløb</h2>
   <div id="sliders"></div>
 </div>
@@ -134,6 +145,7 @@ async function ensureMode() {
 async function send(p, ms) {
   p = clamp(p, 0, 100);
   const f = $('#fill'); f.style.transitionDuration = ms + 'ms'; f.style.height = p + '%';
+  const lv = $('#live'); if (document.activeElement !== lv) { lv.value = p; $('#v_live').textContent = Math.round(p); }
   if (C.dry) return 'Tørkørsel';
   const v2 = C.ver === '2';
   const q = (C.invert ? 100 - p : p) * (v2 ? 1 : parseFloat(C.scale));
@@ -271,13 +283,13 @@ async function run() {
 // ===== Hold-knap (dead man's switch) =====
 function press() {
   if (locked || held) return;
-  held = true; modeSet = false; $('#hold').classList.add('on');
+  held = true; modeSet = false; $('#hold').classList.add('on'); $('#live').disabled = true;
   try { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
   if (!running) { running = true; run().finally(() => { running = false; }); }
 }
 function release() {
   if (!held) return;
-  held = false; $('#hold').classList.remove('on');
+  held = false; $('#hold').classList.remove('on'); $('#live').disabled = false;
   if (wake) wake();
   send(0, 1000);          // træk tilbage til 0
   setPhase('Sluppet, trækker tilbage');
@@ -306,6 +318,42 @@ addEventListener('keyup', e => { if (!['INPUT', 'SELECT'].includes(e.target.tagN
 document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
 addEventListener('blur', release);
 
+// ===== Setup: live position og stroke-område =====
+const live = $('#live'), smin = $('#smin'), smax = $('#smax');
+let liveT = 0;
+const liveSend = () => { send(+live.value, 250).then(m => { if (m.indexOf('OK') !== 0 && m !== 'Tørkørsel') setStatus(m); }); };
+live.oninput = () => {
+  $('#v_live').textContent = live.value;
+  if (held || locked) return;
+  if (Date.now() - liveT < 150) return;
+  liveT = Date.now(); liveSend();
+};
+live.onchange = () => { if (!held && !locked) liveSend(); };   // sidste værdi når du slipper
+smin.oninput = () => { $('#v_smin').textContent = smin.value; };
+smax.oninput = () => { $('#v_smax').textContent = smax.value; };
+function showSlide(o) {
+  smin.value = o.min; smax.value = o.max;
+  $('#v_smin').textContent = o.min; $('#v_smax').textContent = o.max;
+}
+$('#slideRead').onclick = async () => {
+  if (C.ver !== '2') return setStatus('Stroke-område er kun lavet til v2 i denne version.');
+  try {
+    const r = await api('GET', '/slide');
+    if (r.ok) showSlide(JSON.parse(r.text));
+    setStatus('slide: ' + r.status + ' ' + r.text.slice(0, 100));
+  } catch (e) { setStatus('Fejl: ' + e.message); }
+};
+$('#slideSet').onclick = async () => {
+  if (C.ver !== '2') return setStatus('Stroke-område er kun lavet til v2 i denne version.');
+  if (C.dry) return setStatus('Slå tørkørsel fra under Forbindelse først.');
+  const a = +smin.value, b = +smax.value;
+  if (b - a < 10) return setStatus('Området skal være mindst 10 bredt.');
+  try {
+    const r = await api('PUT', '/slide', { min: a, max: b });
+    setStatus('Område ' + a + '-' + b + ': ' + r.status + ' ' + r.text.slice(0, 100));
+  } catch (e) { setStatus('Fejl: ' + e.message); }
+};
+
 // ===== Forbind og tjek =====
 $('#connect').onclick = async () => {
   if (!C.key) return setStatus('Indtast din connection key først.');
@@ -318,6 +366,7 @@ $('#connect').onclick = async () => {
       msg += ' | ' + (await ensureMode());
       const sl = await api('GET', '/slide');
       msg += ' | slide: ' + sl.text.slice(0, 100);
+      try { if (sl.ok) showSlide(JSON.parse(sl.text)); } catch (e2) {}
     }
     setStatus(msg);
   } catch (e) {
