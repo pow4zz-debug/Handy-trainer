@@ -118,6 +118,19 @@ const sleep = ms => new Promise(r => {
 });
 
 // ===== Handy =====
+let modeSet = false;
+async function api(method, path, body) {
+  const r = await fetch(BASE[C.ver] + path, { method, headers: hdrs(), body: body ? JSON.stringify(body) : undefined });
+  const t = await r.text();
+  return { ok: r.ok && !/"error"/i.test(t), status: r.status, text: t };
+}
+// v2: Handy skal sættes i HDSP-tilstand (mode 2), før positionskommandoer virker
+async function ensureMode() {
+  if (C.ver !== '2' || modeSet) return '';
+  const m = await api('PUT', '/mode', { mode: 2 });
+  if (m.ok) modeSet = true;
+  return 'Mode: ' + m.status + ' ' + m.text.slice(0, 120);
+}
 async function send(p, ms) {
   p = clamp(p, 0, 100);
   const f = $('#fill'); f.style.transitionDuration = ms + 'ms'; f.style.height = p + '%';
@@ -128,13 +141,14 @@ async function send(p, ms) {
     ? { position: q, duration: Math.round(ms), stopOnTarget: false, immediateResponse: true }
     : { position: q, duration: Math.round(ms), stop_on_target: false };
   try {
-    const r = await fetch(BASE[C.ver] + '/hdsp/xpt', { method: 'PUT', headers: hdrs(), body: JSON.stringify(body) });
-    return r.ok ? 'Handy OK' : 'Handy svarede HTTP ' + r.status;
+    await ensureMode();
+    const r = await api('PUT', '/hdsp/xpt', body);
+    return (r.ok ? 'OK ' : 'Handy fejl ') + r.status + ' ' + r.text.slice(0, 150);
   } catch (e) { return 'Handy fejl: ' + e.message; }
 }
 async function move(p, ms) {
   if (!held) return;
-  send(p, ms).then(m => { if (m.indexOf('fejl') > -1 || m.indexOf('HTTP') > -1) setStatus(m); });
+  send(p, ms).then(m => { if (m.indexOf('OK') !== 0 && m !== 'Tørkørsel') setStatus(m); });
   await sleep(ms);
 }
 const holdFor = async ms => { if (held) await sleep(Math.min(ms, P.maxHold * 1000)); };
@@ -257,7 +271,7 @@ async function run() {
 // ===== Hold-knap (dead man's switch) =====
 function press() {
   if (locked || held) return;
-  held = true; $('#hold').classList.add('on');
+  held = true; modeSet = false; $('#hold').classList.add('on');
   try { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
   if (!running) { running = true; run().finally(() => { running = false; }); }
 }
@@ -297,9 +311,15 @@ $('#connect').onclick = async () => {
   if (!C.key) return setStatus('Indtast din connection key først.');
   setStatus('Forbinder...');
   try {
-    const r = await fetch(BASE[C.ver] + '/connected', { headers: hdrs() });
-    const t = await r.text();
-    setStatus(r.ok ? 'Svar fra Handy: ' + t.slice(0, 200) : 'HTTP ' + r.status + ': ' + t.slice(0, 200));
+    const c = await api('GET', '/connected');
+    let msg = 'connected: ' + c.status + ' ' + c.text.slice(0, 100);
+    if (C.ver === '2' && c.ok) {
+      modeSet = false;
+      msg += ' | ' + (await ensureMode());
+      const sl = await api('GET', '/slide');
+      msg += ' | slide: ' + sl.text.slice(0, 100);
+    }
+    setStatus(msg);
   } catch (e) {
     let net;
     try { await fetch('https://www.handyfeeling.com/', { mode: 'no-cors' }); net = 'Netforbindelse til handyfeeling.com virker, så det er browserens regler (CORS/sidens oprindelse), der blokerer.'; }
@@ -313,9 +333,9 @@ $('#test').onclick = async () => {
   if (C.dry) return setStatus('Tørkørsel er stadig slået til. Slå den fra under Forbindelse, så sender Test til Handy.');
   if (!C.key) return setStatus('Indtast din connection key først.');
   setStatus('Tester...');
-  setStatus(await send(30, 800));
-  await sleepRaw(1000);
-  await send(0, 800);
+  setStatus(await send(40, 800));
+  await sleepRaw(1200);
+  setStatus(await send(0, 800));
 };
 </script>
 </body>
